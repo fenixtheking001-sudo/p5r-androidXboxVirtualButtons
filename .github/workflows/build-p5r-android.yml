@@ -86,9 +86,9 @@ jobs:
               open(path, "w", encoding="utf-8").write(head + mark + tail.replace(old, new, 1))
 
           t = "runtime/src/touch_layout.cpp"
-          # So muda o desenho; a funcao de cada posicao continua igual
-          sub(t, "kA, touch_label(kGlyphA)", "kA, touch_label(kGlyphB)")
-          sub(t, "kB, touch_label(kGlyphB)", "kB, touch_label(kGlyphA)")
+          # Layout Xbox: A embaixo confirma, B a direita volta
+          sub(t, "0.66f, 0.068f, kA, touch_label(kGlyphA)", "0.66f, 0.068f, kB, touch_label(kGlyphB)")
+          sub(t, "0.80f, 0.068f, kB, touch_label(kGlyphB)", "0.80f, 0.068f, kA, touch_label(kGlyphA)")
           sub(t, "kX, touch_label(kGlyphX)", "kX, touch_label(kGlyphY)")
           sub(t, "kY, touch_label(kGlyphY)", "kY, touch_label(kGlyphX)")
           sub(t, "touch_label(kGlyphR)}", "touch_label(kGlyphR, kGlyphB)}")
@@ -107,12 +107,255 @@ jobs:
               '{"B", "A", "Y", "X", "RB", "RT", "LB", "LT", "−",')
           EOF
 
-      - name: Build APK
-        run: bash games/p5r/tools/build_android.sh
+      - name: Visual Xbox
+        run: |
+          sudo apt-get install -y -qq glslang-tools
+          python3 - <<'EOF'
+          import re, struct, subprocess
+          def sub(path, old, new):
+              s = open(path, encoding="utf-8").read()
+              assert old in s, "nao encontrado: " + old
+              open(path, "w", encoding="utf-8").write(s.replace(old, new, 1))
+          f = "tools/shaders/present/overlay.frag"
+          sub(f, "float mul = 1.0, add = 0.0;", "float mul = 1.0; vec3 add = vec3(0.0);")
+          sub(f, "void mix_to(float v, float t) { mul *= 1.0 - t, add = add * (1.0 - t) + v * t; }",
+              "void mix_to(vec3 v, float t) { mul *= 1.0 - t, add = add * (1.0 - t) + v * t; }\nvoid mix_to(float v, float t) { mix_to(vec3(v), t); }")
+          sub(f, "color = vec4(vec3(add), mul);", "color = vec4(add, mul);")
+          body = """    if (d < s.z) {
+                  uint g1 = uint(id) & 31u, g2 = uint(id) >> 5u;
+                  if (g1 == 31u) { mix_to(vec3(0.9, 0.05, 0.08), min(1.0, a * 1.8)); color = vec4(add, mul); return; }
+                  float k = a > 0.0 ? min(1.0, a * 3.5) : 1.0;
+                  vec3 ink = vec3(1.0);
+                  if (g2 == 0u && g1 == 1u) ink = vec3(0.45, 0.8, 0.15);
+                  if (g2 == 0u && g1 == 2u) ink = vec3(0.92, 0.15, 0.15);
+                  if (g2 == 0u && g1 == 3u) ink = vec3(0.1, 0.55, 0.95);
+                  if (g2 == 0u && g1 == 4u) ink = vec3(1.0, 0.75, 0.05);
+                  // corpo escuro, mais claro no centro
+                  if (a > 0.0) mix_to(vec3(0.16 - 0.1 * d / s.z), min(1.0, a * 2.6));
+                  if (d > s.z * 0.86) mix_to(0.45, min(1.0, a * 2.0));
+                  if (g1 != 0u) {
+                      vec2 q = v / (s.z * 0.1) + vec2(g2 != 0u ? 5.5 : 2.5, 3.5);
+                      mix_to(0.0, 0.6 * k * label(g1, g2, q - vec2(0.35)));
+                      mix_to(ink, k * label(g1, g2, q));
+                  }
+              } else if"""
+          s = open(f).read()
+          s, n = re.subn(r"    if \(d < s\.z\) \{.*?\} else if", lambda m: body, s, flags=re.S)
+          assert n == 1
+          open(f, "w").write(s)
+          subprocess.run(["glslangValidator", "-V", f, "-o", "/tmp/o.spv"], check=True)
+          b = open("/tmp/o.spv", "rb").read()
+          words = ",".join(hex(w) for (w,) in struct.iter_unpack("<I", b))
+          inc = "runtime/src/nvn/nvn_present_spirv.inc"
+          s = open(inc).read()
+          s, n = re.subn(r"(kOverlayFragment\[\] = \{).*?(\};)", lambda m: m[1] + words + m[2], s, flags=re.S)
+          assert n == 1
+          open(inc, "w").write(s)
+          p = "runtime/src/nvn/nvn_present.cpp"
+          # + vira Menu (tres linhas), - vira View (dois quadrados)
+          sub(p, "0x00u, 0x04u, 0x04u, 0x1Fu, 0x04u, 0x04u, 0x00u,", "0x00u, 0x1Fu, 0x00u, 0x1Fu, 0x00u, 0x1Fu, 0x00u,")
+          sub(p, "0x00u, 0x00u, 0x00u, 0x1Fu, 0x00u, 0x00u, 0x00u,", "0x00u, 0x1Cu, 0x14u, 0x17u, 0x1Du, 0x05u, 0x07u,")
+          sub("games/p5r/java/io/github/p5rrecomp/ControlsEditor.java", '"LT", "\u2212", "+",', '"LT", "\u29c9", "\u2630",')
+          # Camera: so uma bolinha vermelha no dedo
+          sub("runtime/src/platform_android_input.cpp", "if (camera) draw_stick(*camera);",
+              "if (camera && k < max) out[k++] = {camera->x / g_w, camera->y / g_h, 0.032f, std::min(1.0f, 0.5f * shade), 31u};")
+          EOF
 
-      - uses: actions/upload-artifact@v4
-        with:
-          name: p5r-apk-nce
-          path: private/p5r/apk_nce/p5r.apk
-          if-no-files-found: error
+      - name: Editor por botao
+        run: |
+          python3 - <<'EOF'
+          def sub(p, old, new):
+              s = open(p, encoding="utf-8").read()
+              assert old in s, "nao encontrado: " + old
+              open(p, "w", encoding="utf-8").write(s.replace(old, new, 1))
+          h = "runtime/src/touch_layout.h"
+          sub(h, "uint32_t label = 0;  // touch_label()", "uint32_t label = 0;\n    float alpha = 1;")
+          c = "runtime/src/touch_layout.cpp"
+          sub(c, "        float scale = float(", """        const char* st = std::getenv("NX_TOUCH_STYLE");
+                  const char* al = std::getenv("NX_TOUCH_ALPHA");
+                  const std::string alphas = std::string(";") + (al ? al : "");
+                  for (size_t k = 0; k < out.size(); k++) {
+                      const std::string n = l->buttons[k].name;
+                      const size_t at = alphas.find(";" + n + ":");
+                      if (at != std::string::npos)
+                          out[k].alpha = float(std::clamp(std::atoi(alphas.c_str() + at + n.size() + 2), 10, 200)) / 100.0f;
+                      if (!st || std::strcmp(st, "switch") || std::strcmp(l->game, "p5r")) continue;
+                      auto set = [&](uint64_t bit, uint32_t label) { out[k].button = bit, out[k].label = label | 1024u; };
+                      if (n == "A") set(kA, kGlyphA);
+                      if (n == "B") set(kB, kGlyphB);
+                      if (n == "X") set(kX, kGlyphX);
+                      if (n == "Y") set(kY, kGlyphY);
+                      if (n == "R") set(kR, kGlyphR);
+                      if (n == "L") set(kL, kGlyphL);
+                      // o desenho Z virou T: ZL/ZR do Switch usam 2 no lugar do Z
+                      if (n == "ZR") set(kZR, touch_label(Glyph(kGlyphDigit0 + 2), kGlyphR));
+                      if (n == "ZL") set(kZL, touch_label(Glyph(kGlyphDigit0 + 2), kGlyphL));
+                  }
+                  float scale = float(""")
+          sub("tools/shaders/present/overlay.frag", "g2 = uint(id) >> 5u;", "g2 = (uint(id) >> 5u) & 31u;")
+          s = open("tools/shaders/present/overlay.frag").read()
+          s = s.replace("if (g2 == 0u && g1 ==", "if (id < 1024.0 && g2 == 0u && g1 ==")
+          open("tools/shaders/present/overlay.frag", "w").write(s)
+          sub("runtime/src/platform_android_input.cpp", "(held & b[i].button ? 0.5f : 0.2f) * shade)", "(held & b[i].button ? 0.5f : 0.2f) * shade * b[i].alpha)")
+
+          j = "games/p5r/java/io/github/p5rrecomp/ControlsEditor.java"
+          sub(j, "    @Override\n    protected void onCreate", """    int sel = 0;
+              boolean classic;
+              final int[] alpha = new int[32];
+
+              void addTool(LinearLayout bar, String text, final int size, final int op, final boolean style) {
+                  Button b = button(text, Color.rgb(70, 70, 70));
+                  b.setMinWidth(dp(60));
+                  b.setMinimumWidth(dp(60));
+                  b.setOnClickListener(new View.OnClickListener() {
+                      @Override
+                      public void onClick(View v) {
+                          if (style) classic = !classic;
+                          if (sel != STICK) {
+                              pos[sel][2] = Math.max(0.025f, Math.min(0.15f, pos[sel][2] + size * 0.005f));
+                              alpha[sel] = Math.max(10, Math.min(200, alpha[sel] + op));
+                          }
+                          view.invalidate();
+                      }
+                  });
+                  bar.addView(b);
+              }
+
+              @Override
+              protected void onCreate""")
+          sub(j, "parse(config.get(\"NX_TOUCH_LAYOUT\"));", """parse(config.get("NX_TOUCH_LAYOUT"));
+                  classic = "switch".equals(config.get("NX_TOUCH_STYLE"));
+                  java.util.Arrays.fill(alpha, 100);
+                  String saved = config.get("NX_TOUCH_ALPHA");
+                  if (saved != null) for (String item : saved.split(";")) {
+                      String[] kv = item.split(":");
+                      for (int i = 0; i < NAMES.length && kv.length == 2; i++)
+                          if (NAMES[i].equals(kv[0])) alpha[i] = Integer.parseInt(kv[1]);
+                  }""")
+          sub(j, "        middle.addView(bar);\n", """        middle.addView(bar);
+                  LinearLayout tools = new LinearLayout(this);
+                  tools.setGravity(Gravity.CENTER);
+                  addTool(tools, "Tam -", -1, 0, false);
+                  addTool(tools, "Tam +", 1, 0, false);
+                  addTool(tools, "Opac -", 0, -10, false);
+                  addTool(tools, "Opac +", 0, 10, false);
+                  addTool(tools, "Xbox/Switch", 0, 0, true);
+                  middle.addView(tools);
+          """)
+          sub(j, "config.put(\"NX_TOUCH_LAYOUT\", serialize());", """config.put("NX_TOUCH_LAYOUT", serialize());
+                          StringBuilder a = new StringBuilder();
+                          for (int i = 0; i < NAMES.length; i++) a.append(NAMES[i]).append(':').append(alpha[i]).append(';');
+                          config.put("NX_TOUCH_ALPHA", a.toString());
+                          config.put("NX_TOUCH_STYLE", classic ? "switch" : "xbox");""")
+          sub(j, "group = GROUP[i];\n", "group = GROUP[i];\n                            sel = i;\n")
+          sub(j, "String label = i == STICK ? t(\"Stick\", \"Stick\") : LABELS[i];", """String label = i == STICK ? t("Stick", "Stick") : LABELS[i];
+                          String[] sw = {"A", "B", "X", "Y", "R", "ZR", "L", "ZL"};
+                          if (classic && i < sw.length) label = sw[i];
+                          if (i != STICK) label += i == sel ? " *" : "";
+                          paint.setAlpha(Math.min(255, alpha[i] * 255 / 100));""")
+          subprocess = __import__("subprocess")
+          import re, struct
+          subprocess.run(["glslangValidator", "-V", "tools/shaders/present/overlay.frag", "-o", "/tmp/o.spv"], check=True)
+          words = ",".join(hex(w) for (w,) in struct.iter_unpack("<I", open("/tmp/o.spv", "rb").read()))
+          inc = "runtime/src/nvn/nvn_present_spirv.inc"
+          s, n = re.subn(r"(kOverlayFragment\[\] = \{).*?(\};)", lambda m: m[1] + words + m[2], open(inc).read(), flags=re.S)
+          assert n == 1
+          open(inc, "w").write(s)
+          EOF
+
+      - name: Desenho dos botoes
+        run: |
+          cat > tools/shaders/present/overlay.frag <<'GLSL'
+          #version 450
+          #extension GL_GOOGLE_include_directive : require
+          #include "overlay.glsl"
+          layout(location = 0) in vec2 up;
+          layout(location = 1) flat in int index;
+          layout(location = 0) out vec4 color;
           
+          float mul = 1.0; vec3 add = vec3(0.0);
+          void mixc(vec3 v, float t) { mul *= 1.0 - t; add = add * (1.0 - t) + v * t; }
+          
+          float seg(vec2 p, vec2 a, vec2 b) {
+              vec2 pa = p - a, ba = b - a;
+              return length(pa - ba * clamp(dot(pa, ba) / dot(ba, ba), 0.0, 1.0));
+          }
+          float box(vec2 p, vec2 h, float r) {
+              vec2 q = abs(p) - h + r;
+              return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
+          }
+          #define S(ax,ay,bx,by) d = min(d, seg(p, vec2(ax,ay), vec2(bx,by)));
+          // Letras vetoriais; p em [-1,1], y para baixo
+          float letter(uint g, vec2 p) {
+              float d = 9.0;
+              if (g == 1u) { S(-.7,1.,0.,-1.) S(0.,-1.,.7,1.) S(-.42,.35,.42,.35) }
+              else if (g == 2u) { S(-.55,-1.,-.55,1.) S(-.55,-1.,.2,-1.) S(.2,-1.,.55,-.7) S(.55,-.7,.55,-.3) S(.55,-.3,.2,0.)
+                  S(-.55,0.,.3,0.) S(.3,0.,.65,.3) S(.65,.3,.65,.7) S(.65,.7,.3,1.) S(.3,1.,-.55,1.) }
+              else if (g == 3u) { S(-.65,-1.,.65,1.) S(.65,-1.,-.65,1.) }
+              else if (g == 4u) { S(-.7,-1.,0.,0.) S(.7,-1.,0.,0.) S(0.,0.,0.,1.) }
+              else if (g == 5u) { S(-.5,-1.,-.5,1.) S(-.5,1.,.55,1.) }
+              else if (g == 6u) { S(-.55,-1.,-.55,1.) S(-.55,-1.,.25,-1.) S(.25,-1.,.6,-.7) S(.6,-.7,.6,-.3) S(.6,-.3,.25,0.) S(.25,0.,-.55,0.) S(0.,0.,.6,1.) }
+              else if (g == 7u) { S(-.65,-1.,.65,-1.) S(0.,-1.,0.,1.) }
+              else if (g == 14u) { S(-.5,-1.,.5,-1.) S(.5,-1.,-.05,-.15) S(-.05,-.15,.5,.3) S(.5,.3,.45,.75) S(.45,.75,0.,1.) S(0.,1.,-.5,.8) }
+              else if (g == 17u) { S(-.6,-1.,.6,-1.) S(.6,-1.,-.6,1.) S(-.6,1.,.6,1.) }
+              return d;
+          }
+          
+          float bitmap(uint g, vec2 q) {
+              if (g == 0u || g >= 25u || q.x < 0.0 || q.y < 0.0 || q.x >= 5.0 || q.y >= 7.0) return 0.0;
+              uint f = g * 7u + uint(q.y);
+              return float((ov.font[f >> 2u][f & 3u] >> (4u - uint(q.x))) & 1u);
+          }
+          
+          void main() {
+              vec4 s = ov.shape[index];
+              float id = floor(s.w * 0.25);
+              float a = s.w - id * 4.0;
+              vec2 v = vec2((up.x - s.x) * p.off.w, up.y - s.y);
+              vec2 u = v / s.z;
+              float r = length(u), e = max(fwidth(u.y), 0.01);
+              uint g1 = uint(id) & 31u, g2 = (uint(id) >> 5u) & 31u;
+              if (a <= 0.0) { // contador de FPS
+                  vec2 q = u * 10.0 + vec2(5.5, 3.5);
+                  mixc(vec3(1.0), max(bitmap(g1, q), bitmap(g2, q - vec2(6.0, 0.0))));
+                  color = vec4(add, mul); return;
+              }
+              float vis = min(1.0, a * 3.2);
+          #define FILL(sd, col, t) mixc(col, (t) * (1.0 - smoothstep(-e, e, sd)));
+              if (g1 == 31u) { FILL(r - 1.0, vec3(.9,.05,.08), min(1.0, a * 1.8)) }
+              else if (g1 == 0u) { // analogicos
+                  if (s.z > 0.09) {
+                      FILL(r - 1.0, vec3(.05), min(1.0, a * 3.0))
+                      FILL(abs(r - .93) - .05, vec3(.55), min(1.0, a * 6.0))
+                  } else {
+                      FILL(r - 1.0, vec3(.13), vis)
+                      FILL(abs(r - .84) - .1, vec3(.3 - .14 * u.y), vis)
+                      FILL(r - .66, vec3(.1 + .1 * (u.y + .66)), vis)
+                  }
+              } else {
+                  bool dpad = g2 == 0u && g1 >= 10u && g1 <= 13u;
+                  bool shoulder = (g1 == 5u || g1 == 6u || g1 == 17u) && g2 != 14u;
+                  bool trigger = g2 == 7u || g1 == 17u;
+                  float sd = r - 1.0;
+                  if (dpad) sd = box(u, vec2(.86), .2);
+                  if (shoulder) sd = trigger ? box(u, vec2(.72, .88), u.y < 0.0 ? .65 : .2) : box(u, vec2(.96, .6), u.y < 0.0 ? .45 : .2);
+                  bool pressed = a > 0.36;
+                  float light = (pressed ? .34 : .2) - .09 * u.y;
+                  FILL(sd, vec3(.02), vis)          // contorno
+                  FILL(sd + .08, vec3(light), vis)  // corpo
+                  if (dpad) {
+                      vec2 dir = g1 == 10u ? vec2(0,-1) : g1 == 11u ? vec2(0,1) : g1 == 12u ? vec2(-1,0) : vec2(1,0);
+                      float along = dot(u, dir), side = abs(dot(u, vec2(-dir.y, dir.x)));
+                      float tri = max(max(side - (.5 - along) * .65, along - .5), -along);
+                      FILL(tri, vec3(.8), vis)
+                  } else {
+                      vec3 ink = vec3(.92);
+                      if (id < 1024.0 && g2 == 0u) {
+                          if (g1 == 1u) ink = vec3(.42,.78,.2);
+                          if (g1 == 2u) ink = vec3(.9,.2,.2);
+                          if (g1 == 3u) ink = vec3(.15,.55,.95);
+                          if (g1 == 4u) ink = vec3(.98,.75,.1);
+                      }
+                      float d = 9.0, h = g2 == 0u ? .42 : .3;
+                      if (g1 == 8u) { vec2 q = u; d = min(min(seg(q, vec2(-.35,-.28), vec2(.35,-.28)), seg(q, vec2(-.35,0), vec2(.35,0))), seg(q, vec2(-.35,.28), vec2(.35,.28))) - .06; }
+                
