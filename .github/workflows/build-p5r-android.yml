@@ -74,6 +74,39 @@ jobs:
               -dname "CN=Android Debug,O=Android,C=US"
           fi
 
+      - name: HUD com botoes de Xbox
+        run: |
+          python3 - <<'EOF'
+          def sub(path, old, new):
+              s = open(path, encoding="utf-8").read()
+              head, mark, tail = "", "", s
+              if path.endswith("touch_layout.cpp"):
+                  head, mark, tail = s.partition("const Named kP5R[]")
+              assert old in tail, "nao encontrado: " + old
+              open(path, "w", encoding="utf-8").write(head + mark + tail.replace(old, new, 1))
+
+          t = "runtime/src/touch_layout.cpp"
+          # So muda o desenho; a funcao de cada posicao continua igual
+          sub(t, "kA, touch_label(kGlyphA)", "kA, touch_label(kGlyphB)")
+          sub(t, "kB, touch_label(kGlyphB)", "kB, touch_label(kGlyphA)")
+          sub(t, "kX, touch_label(kGlyphX)", "kX, touch_label(kGlyphY)")
+          sub(t, "kY, touch_label(kGlyphY)", "kY, touch_label(kGlyphX)")
+          sub(t, "touch_label(kGlyphR)}", "touch_label(kGlyphR, kGlyphB)}")
+          sub(t, "touch_label(kGlyphZ, kGlyphR)", "touch_label(kGlyphR, kGlyphZ)")
+          sub(t, "touch_label(kGlyphL)}", "touch_label(kGlyphL, kGlyphB)}")
+          sub(t, "touch_label(kGlyphZ, kGlyphL)", "touch_label(kGlyphL, kGlyphZ)")
+
+          # A fonte nao tem T: o desenho do Z (que deixa de ser usado) vira T
+          sub("runtime/src/nvn/nvn_present.cpp",
+              "0x1Fu, 0x01u, 0x02u, 0x04u, 0x08u, 0x10u, 0x1Fu,",
+              "0x1Fu, 0x04u, 0x04u, 0x04u, 0x04u, 0x04u, 0x04u,")
+
+          # Tela de editar controles
+          sub("games/p5r/java/io/github/p5rrecomp/ControlsEditor.java",
+              '{"A", "B", "X", "Y", "R", "ZR", "L", "ZL", "−",',
+              '{"B", "A", "Y", "X", "RB", "RT", "LB", "LT", "−",')
+          EOF
+
       - name: Build APK
         run: bash games/p5r/tools/build_android.sh
 
@@ -82,3 +115,4 @@ jobs:
           name: p5r-apk-nce
           path: private/p5r/apk_nce/p5r.apk
           if-no-files-found: error
+          
