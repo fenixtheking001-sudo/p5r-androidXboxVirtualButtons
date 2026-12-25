@@ -9,6 +9,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: p5r-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
     runs-on: ubuntu-24.04
@@ -17,6 +21,9 @@ jobs:
       VULKAN_SDK: ${{ github.workspace }}/private/third_party/Vulkan-Headers-1.4.357
     steps:
       - uses: actions/checkout@v4
+
+      - name: Validar extras.py antes do build
+        run: python3 -c 'import ast;ast.parse(open(".github/extras.py",encoding="utf-8").read())'
 
       - uses: actions/setup-java@v4
         with:
@@ -42,7 +49,7 @@ jobs:
           git clone --depth 1 --branch v1.4.357 \
             https://github.com/KhronosGroup/Vulkan-Headers private/third_party/Vulkan-Headers-1.4.357
           mkdir -p private/third_party/ryubing
-          curl -fsSL -o private/third_party/ryubing.tar.gz \
+          curl -fsSL --retry 3 -o private/third_party/ryubing.tar.gz \
             https://codeberg.org/Software_arch/Ryubing/archive/a82350bb77.tar.gz
           tar -xzf private/third_party/ryubing.tar.gz -C private/third_party/ryubing --strip-components=1
           rm private/third_party/ryubing.tar.gz
@@ -67,6 +74,7 @@ jobs:
               echo "P5R_KEY_PASSWORD=${KEY_PASSWORD:-${KEYSTORE_PASSWORD:-android}}"
             } >> "$GITHUB_ENV"
           else
+            echo "::warning::Sem P5R_KEYSTORE_BASE64: chave temporaria; o APK nao atualiza por cima do anterior."
             keytool -genkeypair -v -keystore "$HOME/.android/debug.keystore" -storepass android \
               -keypass android -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 \
               -dname "CN=Android Debug,O=Android,C=US"
@@ -74,6 +82,7 @@ jobs:
 
       - name: HUD, temas e botao HOME
         run: |
+          set -euo pipefail
           sudo apt-get install -y -qq glslang-tools
           rm tools/shaders/present/overlay.frag
           cat > /tmp/p.b85 <<'DATA'
@@ -130,9 +139,22 @@ jobs:
       - name: Build APK
         run: bash games/p5r/tools/build_android.sh
 
+      - name: Guardar o fonte modificado (GPL-3.0)
+        run: |
+          set -euo pipefail
+          git add -A -N games runtime tools
+          git diff --binary -- games runtime tools > /tmp/fork-source.patch
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: p5r-fork-source
+          path: /tmp/fork-source.patch
+
       - uses: actions/upload-artifact@v4
         with:
           name: p5r-apk-nce
           path: private/p5r/apk_nce/p5r.apk
           if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
           
