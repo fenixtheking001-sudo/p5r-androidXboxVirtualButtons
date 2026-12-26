@@ -23,7 +23,9 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Validar extras.py antes do build
-        run: python3 -c 'import ast;ast.parse(open(".github/extras.py",encoding="utf-8").read())'
+        run: |
+          test -f .github/extras.py || { echo "::error::Coloque o extras.py em .github/extras.py"; exit 1; }
+          python3 -m py_compile .github/extras.py
 
       - uses: actions/setup-java@v4
         with:
@@ -134,7 +136,12 @@ jobs:
           PY
 
       - name: Extras do menu
-        run: python3 .github/extras.py
+        run: |
+          set -euo pipefail
+          python3 .github/extras.py
+          J=games/p5r/java/io/github/p5rrecomp
+          for f in Achievements Phantom Fx Book; do test -s "$J/$f.java"; done
+          grep -q NX_DTAP runtime/src/platform_android_input.cpp
 
       - name: Build APK
         run: bash games/p5r/tools/build_android.sh
@@ -157,3 +164,4 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 14
+          
